@@ -54,6 +54,16 @@ namespace Resonance
             gameObject.AddComponent<PauseWatcher>();
             new GameObject("LeftHandPowers").AddComponent<HandPowers>().hand = Hand.Left;
             new GameObject("RightHandPowers").AddComponent<HandPowers>().hand = Hand.Right;
+            // Dev jump on a device: <persistentDataPath>/dev-start.txt containing "level step" (e.g. "0 6" = Quarry,
+            // Rock Shield training) skips the menu and starts there. Push it with adb; delete it to get the menu back.
+            string dev = System.IO.Path.Combine(Application.persistentDataPath, "dev-start.txt");
+            if (startLevel < 0 && System.IO.File.Exists(dev))
+            {
+                var parts = System.IO.File.ReadAllText(dev).Trim().Split(new[] { ' ', ',', '\n', '\t' }, System.StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length > 0 && int.TryParse(parts[0], out int lv)) startLevel = Mathf.Clamp(lv, 0, 3);
+                if (parts.Length > 1 && int.TryParse(parts[1], out int st)) startStep = Mathf.Max(0, st);
+                Debug.Log($"[Resonance] dev-start.txt: level {startLevel}, step {startStep}");
+            }
             var flow = gameObject.AddComponent<GameFlow>();
             flow.startLevel = startLevel;
             flow.startStep = startStep;

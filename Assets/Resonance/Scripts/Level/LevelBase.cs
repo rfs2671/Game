@@ -36,6 +36,15 @@ namespace Resonance
                 skip = false;
                 StepIndex = i;
                 StepName = GetType().Name + "." + steps[i].Method.Name;
+                Debug.Log($"[Resonance] Step {i + 1}/{steps.Length}: {StepName}");   // device logs show where a player is
+                // Checkpoint: every step is a resume point (Continue on the title, Restart Checkpoint when paused).
+                if (GameFlow.I != null && GameFlow.I.SavesProgress && GameFlow.I.CurrentLevel >= 0)
+                {
+                    Save.LastLevel = GameFlow.I.CurrentLevel;
+                    Save.LastStep = i;
+                    Save.LastStepName = steps[i].Method.Name;
+                    if (i > startStep) Hud.CheckpointSaved();
+                }
                 yield return Run(steps[i]());
             }
             if (Current == this) Current = null;
@@ -50,7 +59,22 @@ namespace Resonance
 
         protected IEnumerator Run(IEnumerator step)
         {
-            while (!skip && step.MoveNext()) yield return step.Current;
+            // Stuck help for every step: if a step drags on, its objective is read out again (search steps add a
+            // Guide with spoken directions and a guide light on top of this).
+            float t = 0f, nextReminder = 75f;
+            while (!skip && step.MoveNext())
+            {
+                yield return step.Current;
+                if (Menu.Blocking) continue;
+                t += Time.deltaTime;
+                if (t > nextReminder && Guide.Current == null && Hud.LastHint.Length > 0)
+                {
+                    nextReminder = t + 75f;
+                    Hud.Say(Hud.LastHint, 6f);
+                    Hud.Say("Stuck? Look at your left palm (or press Back) for the menu and a hint.", 4f);
+                }
+            }
+            Guide.End();
             Hud.Progress(-1);
         }
 
@@ -132,36 +156,59 @@ namespace Resonance
         public int startLevel = -1, startStep;
         public int CurrentLevel { get; private set; } = -1;
         public bool Finished { get; private set; }
+        /// <summary>False during the System Check and automated tour runs (they must not overwrite the player's save).</summary>
+        public bool SavesProgress { get; private set; }
         static readonly Type[] Levels = { typeof(Level0Director), typeof(Level1Tunnels), typeof(Level2Station), typeof(Level3Chamber) };
+        /// <summary>Creature.Difficulty per level: first contact in the Quarry is slow and clearly telegraphed.</summary>
+        static readonly float[] LevelDifficulty = { 0.75f, 0.9f, 1.05f, 1.2f };
 
         IEnumerator Start()
         {
             I = this;
             Save.Apply();
             Hud.Health(Player.I.Health, Player.I.maxHealth);
-            PauseWatcher.OnRestart = () => { Save.PendingLevel = Mathf.Max(0, CurrentLevel); Reload(); };
-            PauseWatcher.OnQuitToTitle = () => { Save.PendingLevel = -1; Reload(); };
+            PauseWatcher.OnRestart = () => { Save.PendingLevel = Mathf.Max(0, CurrentLevel); Save.PendingStep = 0; Reload(); };
+            PauseWatcher.OnRestartCheckpoint = () =>
+            {
+                Save.PendingLevel = Mathf.Max(0, CurrentLevel);
+                Save.PendingStep = LevelBase.Current != null ? LevelBase.Current.StepIndex : 0;
+                Reload();
+            };
+            PauseWatcher.OnQuitToTitle = () => { Save.PendingLevel = -1; Save.PendingStep = 0; Reload(); };
             yield return new WaitUntil(() => HandInput.Head != null);
             yield return null;
 
             int level;
             bool systemCheck = false;
             if (TestMode) { level = 0; systemCheck = true; }
-            else if (Save.PendingLevel >= 0) { level = Save.PendingLevel; Save.PendingLevel = -1; }
+            else if (Save.PendingLevel >= 0) { level = Save.PendingLevel; startStep = Save.PendingStep; Save.PendingLevel = -1; Save.PendingStep = 0; }
             else if (startLevel >= 0) level = startLevel;
             else
             {
-                int pick = -99;
-                yield return Menu.Title(l => pick = l);
+                int pick = -99, pickStep = 0;
+                yield return Menu.Title((l, st) => { pick = l; pickStep = st; });
                 level = pick;
+                startStep = pickStep;
             }
-            if (level == -1) { systemCheck = true; level = 0; }
+            if (level == -1) { systemCheck = true; level = 0; startStep = 0; }
             if (systemCheck) gameObject.AddComponent<SystemCheck>();
+            SavesProgress = !systemCheck && !TestMode;
+
+            // Play area size: asked once, remembered. Bigger areas get more cover to move between.
+            if (!systemCheck && Save.PlayArea < 0)
+            {
+                int pick = 1;
+                yield return Menu.Choose("PLAY AREA", "How much clear floor is around you?\nMore space means more cover to move between.",
+                    new[] { "2 x 2 m", "3 x 3 m", "4 x 4 m" }, i => pick = i);
+                Save.PlayArea = 2 + Mathf.Clamp(pick, 0, 2);
+            }
+            Arena.I.halfSize = (Save.PlayArea < 0 ? 2 : Save.PlayArea) * 0.5f;
 
             Arena.I.armed = true;
             if (systemCheck) Arena.I.ForcePlace();
             yield return new WaitUntil(() => Arena.Placed);
             level = Mathf.Clamp(level, 0, Levels.Length - 1);
+            if (SavesProgress) Save.Completed = false;   // a run in progress: Continue resumes it (set again at the end)
             PowerSet.Telekinesis = PowerSet.Push = PowerSet.Shield = level > 0;
             PowerSet.Gravity = level > 1;
             PowerSet.Compress = level > 2;
@@ -169,14 +216,22 @@ namespace Resonance
             for (int i = level; i < Levels.Length; i++)
             {
                 CurrentLevel = i;
-                if (!systemCheck) Save.LastLevel = i;
+                // Challenge curve: each level's creatures are a step sharper than the last (no spikes).
+                Creature.Difficulty = LevelDifficulty[Mathf.Clamp(i, 0, LevelDifficulty.Length - 1)];
+                // Power curve: every level finished deepens one power (rank = levels behind you).
+                Upgrades.Rank = i;
                 var lv = (LevelBase)gameObject.AddComponent(Levels[i]);
                 lv.startStep = i == level ? startStep : 0;
                 yield return lv.Play();
                 Destroy(lv);
-                if (!systemCheck) Save.Unlocked = Mathf.Max(Save.Unlocked, Mathf.Min(i + 1, Levels.Length - 1));
+                if (SavesProgress)
+                {
+                    Save.Unlocked = Mathf.Max(Save.Unlocked, Mathf.Min(i + 1, Levels.Length - 1));
+                    if (i + 1 < Levels.Length) { Save.LastLevel = i + 1; Save.LastStep = 0; Save.LastStepName = ""; }
+                }
+                if (i + 1 < Levels.Length) yield return Upgrades.Awaken(i + 1);
             }
-            if (!systemCheck) { Save.Completed = true; Save.LastLevel = 0; }
+            if (SavesProgress) { Save.Completed = true; Save.LastLevel = 0; Save.LastStep = 0; Save.LastStepName = ""; }
             Finished = true;
             if (TestMode || systemCheck) yield break;
             Hud.Objective("", "", null);

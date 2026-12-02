@@ -1,18 +1,25 @@
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
 namespace Resonance
 {
-    /// <summary>Large virtual button pressed by reaching out (fingertip or palm) — reacts to proximity, no fake resistance.</summary>
+    /// <summary>
+    /// Industrial push button pressed by reaching out (fingertip or palm). A bezelled housing with side guards and a
+    /// translucent cap lit from inside. The cap leans in as a finger approaches, drops with a clunk and a flash when
+    /// pressed, springs back, and the light stays latched. Reset() blinks the panel red (wrong order).
+    /// </summary>
     public class PressButton : MonoBehaviour
     {
         public System.Action<PressButton> OnPressed;
         public int id;
         public bool latched;
         Transform cap;
-        Material idle, lit, hint;
-        float cooldown;
+        MeshRenderer capR, glowR, ledR;
+        Color col;
+        float cooldown, near, flash, travel, travelV, errorT;
         bool hinting;
+        const float CapRest = -0.017f, CapDown = -0.006f;
 
         public static PressButton Create(Transform parent, Vector3 local, Quaternion rot, int id, Color c, string label = null)
         {
@@ -21,17 +28,25 @@ namespace Resonance
             go.transform.localPosition = local; go.transform.localRotation = rot;
             var b = go.AddComponent<PressButton>();
             b.id = id;
-            b.idle = Mats.Lit(new Color(0.25f, 0.27f, 0.3f), c * 0.15f, 0.5f);
-            b.lit = Mats.Lit(c, c * 2f, 0.5f);
-            b.hint = Mats.Lit(c * 0.6f, c * 0.8f, 0.5f);
-            Build.Box("Bezel", Mats.Lit(new Color(0.15f, 0.15f, 0.17f), Color.black, 0.4f), go.transform, new Vector3(0, 0, 0.02f), new Vector3(0.16f, 0.16f, 0.03f));
-            b.cap = Build.Shape("Cap", Meshes.Cylinder, b.idle, go.transform, new Vector3(0, 0, -0.01f), new Vector3(0.11f, 0.015f, 0.11f), Quaternion.Euler(90, 0, 0)).transform;
+            b.col = c;
+            var t = go.transform;
+            var dark = TunnelKit.SteelDark;
+            TunnelKit.Part("Housing", TunnelKit.Bevel(new Vector3(0.15f, 0.15f, 0.045f), 0.012f), dark, t, new Vector3(0, 0, 0.022f));
+            TunnelKit.Part("Bezel", TunnelKit.Ring(0.056f, 0.008f, 24, 6), TunnelKit.Steel, t, new Vector3(0, 0, -0.004f));
+            TunnelKit.Part("Well", TunnelKit.Cyl(20), TunnelKit.Rubber, t, new Vector3(0, 0, -0.002f), Quaternion.Euler(90, 0, 0), new Vector3(0.106f, 0.004f, 0.106f));
+            for (int s = -1; s <= 1; s += 2)
+                TunnelKit.Part("Guard", TunnelKit.Bevel(new Vector3(0.018f, 0.13f, 0.045f), 0.006f), TunnelKit.Paint, t, new Vector3(s * 0.069f, 0, -0.012f));
+            b.capR = TunnelKit.Part("Cap", TunnelKit.Cyl(20), TunnelKit.Lens(c), t, new Vector3(0, 0, CapRest), Quaternion.Euler(90, 0, 0), new Vector3(0.088f, 0.026f, 0.088f));
+            b.cap = b.capR.transform;
+            b.glowR = TunnelKit.Glow("CapGlow", t, new Vector3(0, 0, -0.045f), c, 0.2f);
+            b.ledR = TunnelKit.Glow("Led", t, new Vector3(0.05f, -0.058f, -0.006f), c, 0.05f);
             if (label != null)
             {
+                TunnelKit.Part("LabelPlate", TunnelKit.Bevel(new Vector3(0.075f, 0.036f, 0.006f), 0.003f), dark, t, new Vector3(0, 0.104f, 0.003f));
                 var tm = new GameObject("Label").AddComponent<TextMesh>();
                 tm.transform.SetParent(go.transform, false);
-                tm.transform.localPosition = new Vector3(0, 0.12f, -0.01f);
-                tm.text = label; tm.fontSize = 64; tm.characterSize = 0.006f; tm.anchor = TextAnchor.MiddleCenter; tm.color = c;
+                tm.transform.localPosition = new Vector3(0, 0.104f, -0.002f);
+                tm.text = label; tm.fontSize = 64; tm.characterSize = 0.0055f; tm.anchor = TextAnchor.MiddleCenter; tm.color = c;
 #if UNITY_2022_2_OR_NEWER
                 tm.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 #else
@@ -39,39 +54,88 @@ namespace Resonance
 #endif
                 if (tm.font) tm.GetComponent<MeshRenderer>().sharedMaterial = tm.font.material;
             }
+            MeshBatch.Freeze(t, b.capR);
+            b.Apply();
             return b;
         }
 
-        public void SetHint(bool on) { hinting = on; if (!latched) cap.GetComponent<MeshRenderer>().sharedMaterial = on ? hint : idle; }
-        public void Reset() { latched = false; cap.GetComponent<MeshRenderer>().sharedMaterial = hinting ? hint : idle; }
+        public void SetHint(bool on) { hinting = on; }
+        public void Reset() { latched = false; errorT = 0.6f; }
 
         void Update()
         {
-            cooldown -= Time.deltaTime;
-            if (cooldown > 0 || HandInput.I == null || Menu.Blocking) return;
-            Vector3 p = cap.position;
-            foreach (var h in new[] { HandInput.Left, HandInput.Right })
+            float dt = Time.deltaTime;
+            cooldown -= dt;
+            flash = Mathf.MoveTowards(flash, 0f, dt * 2.5f);
+            errorT -= dt;
+            float closest = 9f;
+            bool pressed = false;
+            if (HandInput.I != null && !Menu.Blocking)
             {
-                if (!h.tracked) continue;
-                bool press = Vector3.Distance(h.indexTip, p) < 0.07f || Vector3.Distance(h.palm, p) < 0.08f;
-                if (h.simulated && h.pinchDown && Vector3.Angle(h.aimDir, p - h.aimOrigin) < 5f && Vector3.Distance(h.aimOrigin, p) < 2.5f) press = true;
-                if (!press) continue;
-                cooldown = 0.6f;
-                latched = true;
-                cap.GetComponent<MeshRenderer>().sharedMaterial = lit;
-                cap.localPosition = new Vector3(0, 0, 0.005f);
-                Sfx.Play(Sound.Button, p, 1f);
-                Impact.Sparks(p, -transform.forward, Palette.Blue, 12, 1f);
-                OnPressed?.Invoke(this);
-                Invoke(nameof(Raise), 0.25f);
-                return;
+                Vector3 p = cap.position;
+                foreach (var h in new[] { HandInput.Left, HandInput.Right })
+                {
+                    if (!h.tracked) continue;
+                    closest = Mathf.Min(closest, Mathf.Min(Vector3.Distance(h.indexTip, p), Vector3.Distance(h.palm, p)));
+                    if (cooldown > 0) continue;
+                    bool press = Vector3.Distance(h.indexTip, p) < 0.07f || Vector3.Distance(h.palm, p) < 0.08f;
+                    if (h.simulated && h.pinchDown && Vector3.Angle(h.aimDir, p - h.aimOrigin) < 5f && Vector3.Distance(h.aimOrigin, p) < 2.5f) press = true;
+                    if (press && !pressed) { pressed = true; Press(p); }
+                }
             }
+            near = Mathf.MoveTowards(near, Mathf.Clamp01(1f - (closest - 0.07f) / 0.16f), dt * 5f);
+
+            // cap travel: leans in with the approaching finger, slams down on a press, springs back with overshoot
+            float goal = cooldown > 0.35f ? 1f : near * 0.25f;
+            travelV += ((goal - travel) * 900f - travelV * 38f) * dt;
+            travel += travelV * dt;
+            if (cooldown > 0.35f) travel = Mathf.Max(travel, 0.85f);
+            cap.localPosition = new Vector3(0, 0, Mathf.LerpUnclamped(CapRest, CapDown, travel));
+            Apply();
         }
 
-        void Raise() { cap.localPosition = new Vector3(0, 0, -0.01f); }
+        void Press(Vector3 p)
+        {
+            cooldown = 0.6f;
+            latched = true;
+            flash = 1f;
+            travel = 1f; travelV = 0f;
+            Sfx.Play(Sound.Button, p, 1f);
+            Sfx.Play(Sound.Thump, p, 0.35f, 1.7f);
+            Impact.Sparks(p, -transform.forward, col, 12, 1f);
+            Feel.Flash(p - transform.forward * 0.06f, col, 1.6f, 1.2f, 0.18f);
+            RingPulse.Spawn(p - transform.forward * 0.02f, transform.rotation, 0.05f, 0.14f, col, 0.3f, 0.006f);
+            OnPressed?.Invoke(this);
+        }
+
+        void Apply()
+        {
+            float breath = 0.5f + 0.5f * Mathf.Sin(Time.time * 4f);
+            Color c;
+            float glow;
+            if (errorT > 0f)
+            {
+                bool on = Mathf.Repeat(errorT, 0.2f) > 0.1f;
+                c = Palette.Red; glow = on ? 1.2f : 0.1f;
+            }
+            else if (latched) { c = col; glow = 1.2f + flash * 2.5f; }
+            else if (hinting) { c = col; glow = 0.35f + breath * 0.5f + near * 0.4f; }
+            else { c = col; glow = 0.08f + near * 0.35f; }
+            TunnelKit.Emit(capR, c * glow);
+            TunnelKit.Additive(glowR, c * Mathf.Min(1.4f, glow * 0.55f));
+            if (glowR) glowR.enabled = glow > 0.12f;
+            TunnelKit.Additive(ledR, (latched ? col : errorT > 0f ? Palette.Red : col * 0.15f) * (latched || errorT > 0f ? 0.9f : 0.5f));
+        }
     }
 
-    /// <summary>Receptacle for a throwable with a matching key. Optional yaw alignment requirement.</summary>
+    public enum SocketStyle { Collar, Field }
+
+    /// <summary>
+    /// Receptacle for a throwable with a matching key. Optional yaw alignment requirement. A machined collar with clamp
+    /// jaws and an energy well (or, Field style, a projected cradle of light). A matching object near it draws a
+    /// flickering field line and is pulled in; on contact it is drawn the last few centimetres home, the jaws bite, and
+    /// it locks with a flash, a shockwave ring and a thunk.
+    /// </summary>
     public class Socket : MonoBehaviour
     {
         public System.Action<Socket, Throwable> OnFilled;
@@ -81,206 +145,206 @@ namespace Resonance
         public System.Func<bool> accept;
         public bool Filled { get; private set; }
         public Throwable Content { get; private set; }
-        LineRenderer ring;
+        /// <summary>Colour of the seated state (default: the game's yellow "locked" colour).</summary>
+        public Color lockedColor = Palette.Yellow;
+        /// <summary>Optional material for the seated object (non-stone objects otherwise take the yellow locked look).</summary>
+        public Material seatedMaterial;
+        /// <summary>Pull matching, released objects in when they come close.</summary>
+        public bool magnet = true;
+        LineRenderer ring, tether, ring2;
+        MeshRenderer well, led;
+        readonly List<Transform> jaws = new List<Transform>();
+        readonly List<Vector3> jawHome = new List<Vector3>();
+        ParticleSystem motes;
+        Color col;
+        float size, prox, surge, jawK;
+        SocketStyle style;
 
         public static Socket Create(Transform parent, Vector3 local, Quaternion rot, string key, Color c, float size = 0.3f)
+            => Create(parent, local, rot, key, c, size, SocketStyle.Collar);
+
+        public static Socket Create(Transform parent, Vector3 local, Quaternion rot, string key, Color c, float size, SocketStyle style)
         {
             var go = new GameObject("Socket_" + key);
             go.transform.SetParent(parent, false);
             go.transform.localPosition = local; go.transform.localRotation = rot;
             var s = go.AddComponent<Socket>();
             s.keyId = key;
-            s.ring = Build.Line("Ring", go.transform, c, 0.01f);
-            s.ring.useWorldSpace = false; s.ring.loop = true; s.ring.positionCount = 24;
-            for (int i = 0; i < 24; i++)
+            s.col = c;
+            s.size = size;
+            s.style = style;
+            var t = go.transform;
+            if (style == SocketStyle.Collar)
             {
-                float a = i / 24f * Mathf.PI * 2f;
-                s.ring.SetPosition(i, new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0) * size);
+                TunnelKit.Part("Collar", TunnelKit.Ring(size, Mathf.Max(0.006f, size * 0.16f), 28, 6), TunnelKit.Steel, t, Vector3.zero);
+                TunnelKit.Part("BackPlate", TunnelKit.Bevel(new Vector3(size * 2.7f, size * 2.7f, size * 0.35f), size * 0.12f), TunnelKit.SteelDark, t, new Vector3(0, 0, size * 0.3f));
+                TunnelKit.Part("Well", TunnelKit.Cyl(20), TunnelKit.Rubber, t, new Vector3(0, 0, size * 0.1f), Quaternion.Euler(90, 0, 0), new Vector3(size * 1.75f, size * 0.05f, size * 1.75f));
+                for (int i = 0; i < 3; i++)
+                {
+                    var q = Quaternion.Euler(0, 0, i * 120f + 90f);
+                    var jaw = TunnelKit.Part("Jaw", TunnelKit.Bevel(new Vector3(size * 0.34f, size * 0.3f, size * 0.3f), size * 0.06f), TunnelKit.Paint, t,
+                        q * new Vector3(size * 1.22f, 0, 0) + new Vector3(0, 0, -size * 0.05f), q).transform;
+                    s.jaws.Add(jaw);
+                    s.jawHome.Add(jaw.localPosition);
+                }
+                s.led = TunnelKit.Glow("Led", t, new Vector3(size * 1.1f, size * 1.1f, -size * 0.1f), c, Mathf.Max(0.05f, size * 0.5f));
+            }
+            s.well = Build.Shape("EnergyWell", Meshes.QuadMesh, Mats.Soft(Color.white), t, new Vector3(0, 0, -0.003f), Vector3.one * size * 2.4f).GetComponent<MeshRenderer>();
+            s.ring = Build.Line("Ring", t, c, 0.008f);
+            s.ring.useWorldSpace = false; s.ring.loop = true; s.ring.positionCount = 32;
+            for (int i = 0; i < 32; i++)
+            {
+                float a = i / 32f * Mathf.PI * 2f;
+                s.ring.SetPosition(i, new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0) * size * (style == SocketStyle.Collar ? 0.82f : 1f));
+            }
+            if (style == SocketStyle.Field)
+            {
+                s.ring2 = Build.Line("Ring2", t, c, 0.006f);
+                s.ring2.useWorldSpace = false; s.ring2.loop = true; s.ring2.positionCount = 6;
+                for (int i = 0; i < 6; i++)
+                {
+                    float a = i / 6f * Mathf.PI * 2f;
+                    s.ring2.SetPosition(i, new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0) * size * 1.25f);
+                }
+                s.ring2.gameObject.AddComponent<Spinner>().target = 0f;
+                var sp = s.ring2.GetComponent<Spinner>(); sp.axis = Vector3.forward; sp.speed = sp.target = 30f;
+                s.motes = Build.Particles("FieldMotes", t, c * 0.8f, 0.01f, 0.04f, 1.4f, 10f, size, true);
+                var sh = s.motes.shape; sh.shapeType = ParticleSystemShapeType.Circle; sh.radius = size;
+                var mm = s.motes.main; mm.maxParticles = 20; mm.gravityModifier = -0.06f;
+                s.motes.Play();
+            }
+            s.tether = Build.Line("FieldLine", t, c, 0.006f);
+            s.tether.positionCount = 8;
+            s.tether.enabled = false;
+            if (style == SocketStyle.Collar)
+            {
+                var keep = new List<Renderer> { s.well };
+                foreach (var j in s.jaws) keep.Add(j.GetComponent<MeshRenderer>());
+                MeshBatch.Freeze(t, keep.ToArray());
             }
             return s;
         }
 
+        bool Matches(Throwable t)
+        {
+            if (t == null || t.locked) return false;
+            return keyId == "" || t.keyId == keyId;
+        }
+
+        bool YawOk(Throwable t)
+        {
+            if (requireYawWithin < 0) return true;
+            return Mathf.Abs(Mathf.DeltaAngle(t.transform.eulerAngles.y, transform.eulerAngles.y)) <= requireYawWithin;
+        }
+
         void Update()
         {
-            if (Filled) return;
-            bool near = false;
+            float dt = Time.deltaTime;
+            surge = Mathf.MoveTowards(surge, 0f, dt * 1.5f);
+            if (Filled) { Visuals(dt, null, 99f); return; }
+            Throwable nearest = null;
+            float nd = 99f;
             foreach (var t in Throwable.All)
             {
-                if (t.locked) continue;
-                if (keyId != "" && t.keyId != keyId) continue;
+                if (!Matches(t)) continue;
                 float d = Vector3.Distance(t.transform.position, transform.position);
-                if (d < radius * 1.6f) near = true;
+                if (d < nd) { nd = d; nearest = t; }
                 if (d > radius || t.held) continue;
-                if (requireYawWithin >= 0)
-                {
-                    float dy = Mathf.Abs(Mathf.DeltaAngle(t.transform.eulerAngles.y, transform.eulerAngles.y));
-                    if (dy > requireYawWithin) continue;
-                }
+                if (!YawOk(t)) continue;
                 if (accept != null && !accept()) continue;
                 Fill(t);
                 return;
             }
-            float pulse = near ? 1.6f + Mathf.Sin(Time.time * 12f) * 0.5f : 0.6f + Mathf.Sin(Time.time * 3f) * 0.2f;
-            ring.widthMultiplier = 0.006f * pulse;
+            // magnetic pull on a released object hovering close
+            if (magnet && nearest != null && !nearest.held && !nearest.rb.isKinematic && nd < radius * 2.2f && YawOk(nearest) && (accept == null || accept()))
+            {
+                Vector3 pull = (transform.position - nearest.transform.position) * 5f;
+                Phys.SetVel(nearest.rb, Vector3.Lerp(Phys.Vel(nearest.rb), pull, dt * 6f));
+            }
+            Visuals(dt, nearest, nd);
+        }
+
+        void Visuals(float dt, Throwable nearest, float nd)
+        {
+            float want = Filled ? 0f : Mathf.Clamp01(1f - (nd - radius) / (radius * 3f + 0.3f));
+            prox = Mathf.MoveTowards(prox, want, dt * 3f);
+            Color c = Filled ? lockedColor : col;
+            float breath = 0.5f + 0.5f * Mathf.Sin(Time.time * (2.5f + prox * 8f));
+            float k = Filled ? 0.75f + surge * 2f : 0.3f + 0.25f * breath + prox * 1.0f;
+            ring.widthMultiplier = size * (0.04f + prox * 0.05f + surge * 0.1f) * 1.6f;
+            ring.startColor = ring.endColor = c * k;
+            if (ring2) ring2.startColor = ring2.endColor = c * (0.4f + prox * 0.8f + surge);
+            TunnelKit.Additive(well, c * (Filled ? 0.35f + surge * 1.2f : 0.12f + 0.12f * breath + prox * 0.4f));
+            if (led) TunnelKit.Additive(led, Filled ? lockedColor * 0.9f : (Mathf.Repeat(Time.time, 1.2f) < 0.15f ? col * 0.9f : col * 0.12f));
+            if (motes) { var em = motes.emission; em.rateOverTime = Filled ? 4f : 8f + prox * 30f; }
+            jawK = Mathf.MoveTowards(jawK, Filled ? 1f : 0f, dt * 8f);
+            for (int i = 0; i < jaws.Count; i++)
+                if (jaws[i]) jaws[i].localPosition = Vector3.Lerp(jawHome[i], jawHome[i] * 0.84f + new Vector3(0, 0, -size * 0.12f), jawK);
+
+            bool showTether = !Filled && nearest != null && nd < radius * 3f && nd > radius * 0.3f;
+            tether.enabled = showTether;
+            if (showTether)
+            {
+                Vector3 a = transform.position, b = nearest.transform.position;
+                Vector3 side = Vector3.Cross((b - a).normalized, Vector3.up);
+                for (int i = 0; i < 8; i++)
+                {
+                    float u = i / 7f;
+                    float wob = Mathf.Sin(u * Mathf.PI) * (0.02f + 0.03f * Mathf.PerlinNoise(Time.time * 7f, u * 3f));
+                    tether.SetPosition(i, Vector3.Lerp(a, b, u) + side * wob * Mathf.Sin(Time.time * 13f + u * 6f));
+                }
+                Color tc = col * (0.3f + prox * 0.7f) * (0.7f + 0.3f * Mathf.PerlinNoise(Time.time * 15f, 0.7f));
+                tether.startColor = new Color(tc.r, tc.g, tc.b, 0.9f);
+                tether.endColor = new Color(tc.r, tc.g, tc.b, 0.1f);
+            }
         }
 
         public void Fill(Throwable t)
         {
+            if (Filled || t == null) return;
             Filled = true; Content = t;
+            Vector3 fromPos = t.transform.position;
+            Quaternion fromRot = t.transform.rotation;
             t.Lock(transform.position, transform.rotation);
+            t.rb.interpolation = RigidbodyInterpolation.None;   // it is animated by transform from here on
+            if (seatedMaterial != null) { var r = t.GetComponent<MeshRenderer>(); if (r) r.sharedMaterial = seatedMaterial; }
             t.transform.SetParent(transform, true);   // travels with its section
-            ring.startColor = ring.endColor = Palette.Yellow;
-            Impact.Spawn(transform.position, -transform.forward, Palette.Yellow, ImpactKind.Energy, 0.8f);
+            t.transform.SetPositionAndRotation(fromPos, fromRot);
+            if (tether) tether.enabled = false;
+            StartCoroutine(Seat(t, fromPos, fromRot));
+        }
+
+        IEnumerator Seat(Throwable t, Vector3 fromPos, Quaternion fromRot)
+        {
+            Vector3 localFrom = transform.InverseTransformPoint(fromPos);
+            Quaternion localRotFrom = Quaternion.Inverse(transform.rotation) * fromRot;
+            Sfx.Play(Sound.Grab, transform.position, 0.5f, 1.4f);
+            const float dur = 0.22f;
+            for (float u = 0; u < dur && t != null; u += Time.deltaTime)
+            {
+                float k = u / dur;
+                float e = k * k * k;   // accelerates home: drawn in, not placed
+                t.transform.localPosition = Vector3.Lerp(localFrom, Vector3.zero, e);
+                t.transform.localRotation = Quaternion.Slerp(localRotFrom, Quaternion.identity, Mathf.SmoothStep(0f, 1f, k));
+                yield return null;
+            }
+            if (t != null) t.transform.SetPositionAndRotation(transform.position, transform.rotation);
+            surge = 1f;
+            Color c = lockedColor;
+            Impact.Spawn(transform.position, -transform.forward, c, ImpactKind.Energy, 0.8f);
+            RingPulse.Spawn(transform.position - transform.forward * 0.01f, transform.rotation, size * 0.8f, size * 4f, c, 0.5f, Mathf.Max(0.008f, size * 0.08f));
             Sfx.Play(Sound.Insert, transform.position, 1f);
+            Sfx.Play(Sound.Thump, transform.position, 0.45f, 1.3f);
+            Feel.Shake(0.004f);
             OnFilled?.Invoke(this, t);
-        }
-    }
-
-    /// <summary>Energy beam that reflects off BeamMirror pillars until it reaches the receiver.</summary>
-    public class BeamEmitter : MonoBehaviour
-    {
-        public Transform receiver;
-        public bool Powered { get; private set; }
-        public System.Action OnPowered;
-        LineRenderer lr;
-        readonly List<Vector3> pts = new List<Vector3>();
-
-        void Start()
-        {
-            lr = Build.Line("Beam", transform, new Color(0.4f, 0.9f, 1f), 0.03f);
-            lr.positionCount = 0;
-        }
-
-        void Update()
-        {
-            pts.Clear();
-            Vector3 o = transform.position, d = transform.forward;
-            pts.Add(o);
-            bool hitReceiver = false;
-            for (int bounce = 0; bounce < 6; bounce++)
+            // the seated object settles with a small recoil
+            for (float u = 0; u < 0.25f && t != null; u += Time.deltaTime)
             {
-                if (!Physics.Raycast(o + d * 0.05f, d, out RaycastHit hit, 30f, ~0, QueryTriggerInteraction.Ignore)) { pts.Add(o + d * 30f); break; }
-                pts.Add(hit.point);
-                if (receiver != null && hit.collider.transform.IsChildOf(receiver)) { hitReceiver = true; break; }
-                var m = hit.collider.GetComponentInParent<BeamMirror>();
-                if (m == null) break;
-                Vector3 n = m.Normal;
-                if (Vector3.Dot(n, d) > 0) n = -n;
-                d = Vector3.Reflect(d, n);
-                o = hit.point;
+                float k = u / 0.25f;
+                t.transform.localPosition = new Vector3(0, 0, -Mathf.Sin(k * Mathf.PI) * size * 0.08f * (1f - k));
+                yield return null;
             }
-            lr.positionCount = pts.Count;
-            lr.SetPositions(pts.ToArray());
-            lr.widthMultiplier = 0.025f + Mathf.Sin(Time.time * 30f) * 0.004f;
-            if (hitReceiver && !Powered)
-            {
-                Powered = true;
-                Impact.Spawn(pts[pts.Count - 1], -d, new Color(0.4f, 0.9f, 1f), ImpactKind.Energy, 2f);
-                Sfx.Play(Sound.Unlock, receiver.position, 1f);
-                OnPowered?.Invoke();
-            }
-        }
-    }
-
-    /// <summary>Pillar with a mirrored face. Grab it with telekinesis and twist to aim the beam; snaps to 22.5°.</summary>
-    public class BeamMirror : MonoBehaviour
-    {
-        public Vector3 Normal => transform.forward;
-        Throwable t;
-        void Start()
-        {
-            t = GetComponent<Throwable>();
-            if (t != null) t.OnReleased += _ =>
-            {
-                float y = Mathf.Round(transform.localEulerAngles.y / 22.5f) * 22.5f;
-                Quaternion parent = transform.parent != null ? transform.parent.rotation : Quaternion.identity;
-                t.rb.MoveRotation(parent * Quaternion.Euler(0, y, 0));
-                Sfx.Play(Sound.Thump, transform.position, 0.5f, 1.4f);
-            };
-        }
-    }
-
-    /// <summary>Renderer only shows when the player stands in a given part of the play area (hidden symbols).</summary>
-    public class ViewReveal : MonoBehaviour
-    {
-        public float minX = -9f, maxX = 9f, minZ = -9f, maxZ = 9f;
-        Renderer[] rends; bool shown = true;
-        void Start() { rends = GetComponentsInChildren<Renderer>(); }
-        void Update()
-        {
-            if (!Arena.Placed) return;
-            var h = Arena.HeadLocal;
-            bool v = h.x >= minX && h.x <= maxX && h.z >= minZ && h.z <= maxZ;
-            if (v == shown) return;
-            shown = v;
-            foreach (var r in rends) if (r) r.enabled = v;
-        }
-    }
-
-    /// <summary>Little maintenance drone that waits for a bridge, then crosses it.</summary>
-    public class Drone : MonoBehaviour
-    {
-        public Vector3[] path;  // world points
-        public bool go;
-        public bool Arrived { get; private set; }
-        int i;
-        void Update()
-        {
-            transform.Rotate(0, 90f * Time.deltaTime, 0);
-            if (!go || path == null || Arrived) { transform.position += Vector3.up * Mathf.Sin(Time.time * 3f) * 0.002f; return; }
-            transform.position = Vector3.MoveTowards(transform.position, path[i], Time.deltaTime * 0.7f);
-            if (Vector3.Distance(transform.position, path[i]) < 0.02f && ++i >= path.Length) { Arrived = true; Sfx.Play(Sound.Chime, transform.position, 1f); }
-        }
-
-        public static Drone Spawn(Vector3 pos)
-        {
-            var go = new GameObject("Drone");
-            go.transform.position = pos;
-            Build.Box("Body", Mats.Lit(new Color(0.4f, 0.42f, 0.45f), Color.black, 0.6f), go.transform, Vector3.zero, new Vector3(0.22f, 0.12f, 0.22f));
-            Build.Shape("Eye", Meshes.Sphere, Mats.Glow(new Color(0.4f, 0.9f, 1f) * 1.5f), go.transform, new Vector3(0, 0, -0.12f), Vector3.one * 0.06f);
-            for (int k = 0; k < 4; k++)
-                Build.Box("Rotor", Mats.Lit(new Color(0.2f, 0.2f, 0.22f), Color.black, 0.5f), go.transform,
-                    new Vector3(k % 2 == 0 ? -0.14f : 0.14f, 0.07f, k < 2 ? -0.14f : 0.14f), new Vector3(0.12f, 0.01f, 0.02f));
-            var l = go.AddComponent<Light>(); l.type = LightType.Point; l.color = new Color(0.4f, 0.9f, 1f); l.range = 1.5f; l.intensity = 1.5f;
-            return go.AddComponent<Drone>();
-        }
-    }
-
-    /// <summary>Unstable machine the player keeps alive while creatures attack it.</summary>
-    public class UnstableMachine : MonoBehaviour, IDamageable
-    {
-        public float health = 100f;
-        public bool Alive => health > 0;
-        Material coreMat; Transform core;
-
-        public static UnstableMachine Spawn(Transform parent, Vector3 local)
-        {
-            var go = new GameObject("UnstableMachine");
-            go.transform.SetParent(parent, false); go.transform.localPosition = local;
-            var m = go.AddComponent<UnstableMachine>();
-            var steel = Mats.Lit(new Color(0.38f, 0.39f, 0.41f), Color.black, 0.5f);
-            Build.Box("Base", steel, go.transform, new Vector3(0, 0.5f, 0), new Vector3(1.2f, 1f, 1.2f), true);
-            for (int i = 0; i < 4; i++)
-                Build.Box("Coil", steel, go.transform, new Vector3(i % 2 == 0 ? -0.45f : 0.45f, 1.4f, i < 2 ? -0.45f : 0.45f), new Vector3(0.12f, 0.8f, 0.12f), true);
-            m.coreMat = new Material(Mats.Lit(new Color(1f, 0.5f, 0.2f), new Color(1f, 0.4f, 0.15f) * 2f));
-            m.core = Build.Shape("Core", Meshes.Sphere, m.coreMat, go.transform, new Vector3(0, 1.45f, 0), Vector3.one * 0.35f).transform;
-            var l = go.AddComponent<Light>(); l.type = LightType.Point; l.color = new Color(1f, 0.5f, 0.2f); l.range = 4f; l.intensity = 2f;
-            return m;
-        }
-
-        public void Damage(int amount, Vector3 point, Vector3 dir)
-        {
-            if (!Alive) return;
-            health = Mathf.Max(0, health - amount);
-            Impact.Spawn(point, -dir, new Color(1f, 0.5f, 0.2f), ImpactKind.Energy, 1f);
-        }
-
-        void Update()
-        {
-            float k = 1f - health / 100f;
-            core.localScale = Vector3.one * (0.35f + Mathf.Sin(Time.time * (6f + k * 20f)) * 0.03f * (1 + k * 3));
-            coreMat.SetColor("_EmissionColor", Color.Lerp(new Color(1f, 0.45f, 0.15f), Palette.Red, k) * (2f + k * 3f));
-            if (Random.value < Time.deltaTime * (0.5f + k * 4f)) Impact.Sparks(core.position, Random.onUnitSphere, new Color(1f, 0.6f, 0.3f), 10, 2f);
+            if (t != null) t.transform.SetPositionAndRotation(transform.position, transform.rotation);
         }
     }
 

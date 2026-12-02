@@ -41,6 +41,9 @@ namespace Resonance
                     if (Sfx.Clip(n) == null) MissingAudio.Add(n);
             foreach (var n in new[] { "tk_loop", "amb_quarry", "amb_tunnel", "amb_station", "amb_chamber" })
                 if (Sfx.Clip(n) == null) MissingAudio.Add(n);
+            foreach (var list in new[] { AudioDirector.MusicClips, AudioDirector.StingerClips, AudioDirector.DistantClips })
+                foreach (var n in list)
+                    if (Sfx.Clip(n) == null) MissingAudio.Add(n);
             if (MissingAudio.Count > 0) Debug.LogError("[SystemCheck] Missing audio: " + string.Join(", ", MissingAudio));
             StartCoroutine(Drive());
         }

@@ -7,9 +7,11 @@ using UnityEngine.XR.Hands;
 namespace Resonance
 {
     /// <summary>
-    /// Draws the tracked hands: 26 joint spheres plus thin bones per hand, built once and only moved afterwards.
-    /// Poses go to world space with the same transform HandInput.TryPose uses. Hidden when a hand is not tracked.
-    /// Without XR Hands (editor simulator) it does nothing.
+    /// Energy on the player's real hands (the glasses are see-through, so the hand itself is already visible):
+    /// a point of light on each fingertip, faint light along the fingers and a palm glow, all reacting to the power in
+    /// use: thumb and index flare when pinching, the palm burns gold with a Rock Shield, blue when pulling or
+    /// gathering a push. Poses go to world space with the same transform HandInput.TryPose uses. Hidden when a hand
+    /// is not tracked. Without XR Hands (editor simulator) it does nothing.
     /// </summary>
     public class HandVisuals : MonoBehaviour
     {
@@ -18,7 +20,7 @@ namespace Resonance
 
 #if RESONANCE_XRHANDS
         const int JointCount = 26;   // Wrist .. LittleTip
-        const float JointRadius = 0.007f, TipRadius = 0.005f, BoneWidth = 0.004f;
+        const float BoneWidth = 0.0028f;
 
         // Bone chains as joint-id pairs (parent, child).
         static readonly XRHandJointID[,] Bones =
@@ -50,59 +52,55 @@ namespace Resonance
             { XRHandJointID.LittleDistal, XRHandJointID.LittleTip },
         };
 
+        static readonly XRHandJointID[] Tips =
+            { XRHandJointID.ThumbTip, XRHandJointID.IndexTip, XRHandJointID.MiddleTip, XRHandJointID.RingTip, XRHandJointID.LittleTip };
+
         class Rig
         {
             public GameObject root;
-            public Transform[] joints = new Transform[JointCount];
-            public MeshRenderer[] jointRenders = new MeshRenderer[JointCount];
-            public LineRenderer[] lines;
             public Vector3[] pos = new Vector3[JointCount];
             public bool[] have = new bool[JointCount];
-            public int mode = -1;     // 0 normal, 1 active (pinch / fist)
+            public LineRenderer[] lines;
+            public Transform[] tips = new Transform[5];
+            public MeshRenderer[] tipRends = new MeshRenderer[5];
+            public Transform palm;
+            public MeshRenderer palmRend;
             public bool shown;
+            public float energy, gold, pinchK;
         }
 
         readonly Rig[] rigs = new Rig[2];
         XRHandSubsystem sub;
         static readonly List<XRHandSubsystem> subs = new List<XRHandSubsystem>();
-        Material[,] jointMats;   // [hand, mode]
-        Color[,] lineCols;
+        MaterialPropertyBlock mpb;
 
         static int Idx(XRHandJointID id) => (int)id - (int)XRHandJointID.Wrist;
 
         void Awake()
         {
-            jointMats = new Material[2, 2];
-            lineCols = new Color[2, 2];
-            Color[] baseCol = { Palette.Blue, Palette.Yellow };
-            for (int h = 0; h < 2; h++)
-            {
-                Color bright = Color.Lerp(baseCol[h], Palette.White, 0.5f);
-                jointMats[h, 0] = Mats.Additive(baseCol[h] * 0.45f);
-                jointMats[h, 1] = Mats.Additive(bright * 0.9f);
-                lineCols[h, 0] = baseCol[h] * 0.4f;
-                lineCols[h, 1] = bright * 0.85f;
-                rigs[h] = BuildRig(h == 0 ? "LeftHandVisual" : "RightHandVisual", h);
-            }
+            mpb = new MaterialPropertyBlock();
+            for (int h = 0; h < 2; h++) rigs[h] = BuildRig(h == 0 ? "LeftHandVisual" : "RightHandVisual");
         }
 
-        Rig BuildRig(string name, int h)
+        Rig BuildRig(string name)
         {
             var r = new Rig { root = new GameObject(name) };
             r.root.transform.SetParent(transform, false);
-            for (int i = 0; i < JointCount; i++)
+            var flare = Mats.Flare(Color.white);
+            for (int i = 0; i < 5; i++)
             {
-                var id = (XRHandJointID)(i + (int)XRHandJointID.Wrist);
-                bool tip = id == XRHandJointID.ThumbTip || id == XRHandJointID.IndexTip || id == XRHandJointID.MiddleTip
-                           || id == XRHandJointID.RingTip || id == XRHandJointID.LittleTip;
-                float d = (tip ? TipRadius : JointRadius) * 2f;
-                var go = Build.Shape("J" + i, Meshes.Sphere, jointMats[h, 0], r.root.transform, Vector3.zero, Vector3.one * d);
-                r.joints[i] = go.transform;
-                r.jointRenders[i] = go.GetComponent<MeshRenderer>();
+                var go = Build.Shape("Tip" + i, Meshes.QuadMesh, flare, r.root.transform, Vector3.zero, Vector3.one * 0.02f);
+                go.AddComponent<Billboard>();
+                r.tips[i] = go.transform;
+                r.tipRends[i] = go.GetComponent<MeshRenderer>();
             }
+            var palm = Build.Shape("PalmGlow", Meshes.QuadMesh, flare, r.root.transform, Vector3.zero, Vector3.one * 0.06f);
+            palm.AddComponent<Billboard>();
+            r.palm = palm.transform;
+            r.palmRend = palm.GetComponent<MeshRenderer>();
             r.lines = new LineRenderer[Bones.GetLength(0)];
             for (int b = 0; b < r.lines.Length; b++)
-                r.lines[b] = Build.Line("B" + b, r.root.transform, lineCols[h, 0], BoneWidth);
+                r.lines[b] = Build.Line("B" + b, r.root.transform, Palette.Blue * 0.2f, BoneWidth);
             r.root.SetActive(false);
             return r;
         }
@@ -134,6 +132,12 @@ namespace Resonance
             r.root.SetActive(on);
         }
 
+        void Tint(Renderer rend, Color c)
+        {
+            mpb.SetColor("_TintColor", c * 0.5f);
+            rend.SetPropertyBlock(mpb);
+        }
+
         void Draw(int h, XRHand hand, Transform space)
         {
             var r = rigs[h];
@@ -144,39 +148,62 @@ namespace Resonance
             for (int i = 0; i < JointCount; i++)
             {
                 var id = (XRHandJointID)(i + (int)XRHandJointID.Wrist);
-                if (hand.GetJoint(id).TryGetPose(out Pose p))
-                {
-                    Vector3 w = space.TransformPoint(p.position);
-                    r.pos[i] = w;
-                    r.have[i] = true;
-                    r.joints[i].position = w;
-                    if (!r.jointRenders[i].enabled) r.jointRenders[i].enabled = true;
-                    got++;
-                }
-                else
-                {
-                    r.have[i] = false;
-                    if (r.jointRenders[i].enabled) r.jointRenders[i].enabled = false;
-                }
+                if (hand.GetJoint(id).TryGetPose(out Pose p)) { r.pos[i] = space.TransformPoint(p.position); r.have[i] = true; got++; }
+                else r.have[i] = false;
             }
             if (got == 0) { SetShown(r, false); return; }
             SetShown(r, true);
+
+            // What the hand is doing decides how it burns.
+            var st = HandInput.Get(h == 0 ? Hand.Left : Hand.Right);
+            var powers = h == 0 ? PowerSet.LeftHand : PowerSet.RightHand;
+            bool shield = powers != null && powers.ShieldUp;
+            bool holding = powers != null && (powers.Holding || powers.Pulling);
+            float dt = Time.deltaTime;
+            float wantEnergy = holding || shield ? 1f : st != null && (st.pinching || st.fist) ? 0.8f
+                : st != null && PowerSet.Push && st.openness > 0.5f ? 0.45f : 0.2f;
+            r.energy = Mathf.MoveTowards(r.energy, wantEnergy, dt * 4f);
+            r.gold = Mathf.MoveTowards(r.gold, shield ? 1f : 0f, dt * 5f);
+            r.pinchK = Mathf.MoveTowards(r.pinchK, st != null && st.pinching ? 1f : 0f, dt * 10f);
+            Color baseC = Color.Lerp(Palette.Blue, Palette.Yellow, r.gold);
+            Color hot = Color.Lerp(baseC, Palette.White, 0.45f);
+            float flick = 0.9f + 0.1f * Mathf.PerlinNoise(Time.time * 6f, h);
 
             for (int b = 0; b < r.lines.Length; b++)
             {
                 int a = Idx(Bones[b, 0]), c = Idx(Bones[b, 1]);
                 bool ok = r.have[a] && r.have[c];
                 if (r.lines[b].enabled != ok) r.lines[b].enabled = ok;
-                if (ok) { r.lines[b].SetPosition(0, r.pos[a]); r.lines[b].SetPosition(1, r.pos[c]); }
+                if (!ok) continue;
+                r.lines[b].SetPosition(0, r.pos[a]);
+                r.lines[b].SetPosition(1, r.pos[c]);
+                // Light runs from the wrist out to the fingertips.
+                Color lc = baseC * (0.12f + 0.3f * r.energy);
+                r.lines[b].startColor = new Color(lc.r, lc.g, lc.b, 0.15f + 0.25f * r.energy);
+                r.lines[b].endColor = new Color(lc.r, lc.g, lc.b, 0.3f + 0.5f * r.energy);
             }
 
-            var st = HandInput.Get(h == 0 ? Hand.Left : Hand.Right);
-            int mode = st != null && (st.pinching || st.fist) ? 1 : 0;
-            if (mode != r.mode)
+            for (int i = 0; i < 5; i++)
             {
-                r.mode = mode;
-                for (int i = 0; i < JointCount; i++) r.jointRenders[i].sharedMaterial = jointMats[h, mode];
-                for (int b = 0; b < r.lines.Length; b++) r.lines[b].startColor = r.lines[b].endColor = lineCols[h, mode];
+                int j = Idx(Tips[i]);
+                bool ok = r.have[j];
+                if (r.tipRends[i].enabled != ok) r.tipRends[i].enabled = ok;
+                if (!ok) continue;
+                r.tips[i].position = r.pos[j];
+                bool pinchTip = i < 2;
+                float k = pinchTip ? r.pinchK : 0f;
+                r.tips[i].localScale = Vector3.one * (0.014f + 0.012f * r.energy + 0.03f * k) * flick;
+                Tint(r.tipRends[i], Color.Lerp(baseC * (0.5f + 0.6f * r.energy), hot * 1.4f, k));
+            }
+
+            int palmIdx = Idx(XRHandJointID.Palm);
+            bool palmOk = r.have[palmIdx];
+            if (r.palmRend.enabled != palmOk) r.palmRend.enabled = palmOk;
+            if (palmOk)
+            {
+                r.palm.position = r.pos[palmIdx];
+                r.palm.localScale = Vector3.one * (0.03f + 0.07f * r.energy + 0.05f * r.gold) * flick;
+                Tint(r.palmRend, baseC * (0.25f + 0.8f * r.energy));
             }
         }
 #endif

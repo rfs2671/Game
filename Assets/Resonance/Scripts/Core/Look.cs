@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.Rendering;
 #if RESONANCE_URP
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -28,17 +29,67 @@ namespace Resonance
             // Concrete greys: darker and colder in cinematic; lifted on glasses so geometry stays visible.
             Palette.Stone = cine ? new Color(0.16f, 0.165f, 0.175f) : new Color(0.30f, 0.32f, 0.36f);
             Palette.StoneLight = cine ? new Color(0.26f, 0.265f, 0.28f) : new Color(0.48f, 0.50f, 0.55f);
-            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-            RenderSettings.ambientLight = cine ? new Color(0.06f, 0.065f, 0.075f) : new Color(0.2f, 0.21f, 0.24f);
-            if (cine)
-            {
-                RenderSettings.fog = true;
-                RenderSettings.fogMode = FogMode.Exponential;
-                RenderSettings.fogColor = new Color(0.05f, 0.052f, 0.058f);
-                RenderSettings.fogDensity = 0.045f;
-            }
-            else RenderSettings.fog = false;
+            // Neutral room light until a level sets its own mood (Env.Activate).
+            SetAmbient(new Color(0.21f, 0.23f, 0.28f), new Color(0.15f, 0.16f, 0.18f), new Color(0.07f, 0.07f, 0.075f));
+            SetFog(0.03f);
+            RoomKey(true);
             BuildVolume(cine, cam);
+        }
+
+        /// <summary>Ambient is lifted on the glasses (black is see-through) and crushed for the cinematic look.</summary>
+        public static float AmbientScale => Mode == LookMode.Cinematic ? 0.45f : 1.25f;
+
+        /// <summary>Gradient ambient: sky from above, equator from the sides, ground from below. Also written to the
+        /// ambient probe directly so runtime changes reach ShadeSH9 immediately.</summary>
+        public static void SetAmbient(Color sky, Color equator, Color ground)
+        {
+            float k = AmbientScale;
+            sky *= k; equator *= k; ground *= k;
+            RenderSettings.ambientMode = AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = sky;
+            RenderSettings.ambientEquatorColor = equator;
+            RenderSettings.ambientGroundColor = ground;
+            var sh = new SphericalHarmonicsL2();
+            sh.AddAmbientLight(equator);
+            sh.AddDirectionalLight(Vector3.up, sky - equator, 0.6f);
+            sh.AddDirectionalLight(Vector3.down, ground - equator, 0.6f);
+            RenderSettings.ambientProbe = sh;
+        }
+
+        /// <summary>Exponential fog. On the glasses it fades to black, which is transparent: distant geometry
+        /// dissolves into the real room instead of ending at a hard edge.</summary>
+        public static void SetFog(float density)
+        {
+            RenderSettings.fog = true;
+            RenderSettings.fogMode = FogMode.Exponential;
+            if (Mode == LookMode.Cinematic)
+            {
+                RenderSettings.fogColor = new Color(0.05f, 0.052f, 0.058f);
+                RenderSettings.fogDensity = density * 1.5f;
+            }
+            else
+            {
+                RenderSettings.fogColor = Color.black;
+                RenderSettings.fogDensity = density;
+            }
+        }
+
+        static Light roomKey;
+        /// <summary>Soft cool key light for the real-room phase before any level environment exists. Levels with
+        /// their own key light switch it off.</summary>
+        public static void RoomKey(bool on)
+        {
+            if (roomKey == null)
+            {
+                if (!on) return;
+                roomKey = new GameObject("RoomKeyLight").AddComponent<Light>();
+                roomKey.type = LightType.Directional;
+                roomKey.color = new Color(0.78f, 0.84f, 0.95f);
+                roomKey.intensity = 0.75f;
+                roomKey.shadows = LightShadows.None;
+                roomKey.transform.rotation = Quaternion.Euler(48, 32, 0);
+            }
+            roomKey.enabled = on;
         }
 
         static void BuildVolume(bool cine, Camera cam)
