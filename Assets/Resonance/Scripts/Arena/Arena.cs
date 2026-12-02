@@ -33,7 +33,7 @@ namespace Resonance
 
         GameObject reticle;
         LineRenderer border;
-        float searchTime, floorY;
+        float searchTime, floorY, placedAt;
         bool haveFloor, outOfBounds;
 #if RESONANCE_ARF
         ARRaycastManager raycaster;
@@ -41,7 +41,7 @@ namespace Resonance
         static readonly List<ARRaycastHit> hits = new List<ARRaycastHit>();
 #endif
 
-        void Awake() { I = this; }
+        void Awake() { I = this; Cover.ResetState(); }
 
         void Start()
         {
@@ -49,11 +49,11 @@ namespace Resonance
             raycaster = Find.One<ARRaycastManager>();
             planes = Find.One<ARPlaneManager>();
 #endif
+            // Placement marker: a soft pool of light on the floor with a faint rim, not a hard ring.
             reticle = new GameObject("FloorReticle");
-            var ring = reticle.AddComponent<LineRenderer>();
-            ring.sharedMaterial = Mats.Additive(Color.white);
-            ring.startColor = ring.endColor = Palette.Blue;
-            ring.widthMultiplier = 0.012f;
+            Build.Shape("ReticleGlow", Meshes.QuadMesh, Mats.Soft(Palette.Blue * 0.5f), reticle.transform, Vector3.zero,
+                Vector3.one * 0.7f, Quaternion.Euler(90, 0, 0));
+            var ring = Build.Line("ReticleRim", reticle.transform, Palette.Blue * 0.45f, 0.004f);
             ring.loop = true;
             ring.useWorldSpace = false;
             ring.positionCount = 48;
@@ -68,7 +68,20 @@ namespace Resonance
         {
             if (HandInput.I == null || HandInput.Head == null) return;
             if (!Placed) { if (armed && !Menu.Blocking) Search(); else if (reticle) reticle.SetActive(false); }
-            else Bounds();
+            else { Bounds(); UpdateCover(); }
+        }
+
+        float quietFor;
+        /// <summary>Cover rises when a fight starts (any threat the audio director hears) and sinks after 6 quiet seconds.</summary>
+        void UpdateCover()
+        {
+            bool threat = AudioDirector.Combat > 0.12f;
+            if (threat)
+            {
+                quietFor = 0f;
+                if (!Cover.Up) Cover.RaiseSet(Root, halfSize);
+            }
+            else if (Cover.Up && (quietFor += Time.deltaTime) > 6f) Cover.LowerAll();
         }
 
         void Search()
@@ -116,8 +129,9 @@ namespace Resonance
             reticle.SetActive(ready);
             if (ready) reticle.transform.position = hitPoint + Vector3.up * 0.01f;
 
+            int side = Mathf.RoundToInt(halfSize * 2f);
             Hud.Objective("SET PLAY AREA",
-                ready ? "Clear a 2 x 2 m space. Stand in its centre, face the open side, then pinch."
+                ready ? $"Clear a {side} x {side} m space. Stand in its centre, face the open side, then pinch."
                       : "Look at the floor and move your head slowly…",
                 null);
 
@@ -156,12 +170,14 @@ namespace Resonance
             floor.transform.localPosition = new Vector3(0, -0.1f, 8f);
             floor.AddComponent<BoxCollider>().size = new Vector3(40f, 0.2f, 40f);
 
-            border = Build.Line("PlayBorder", Root, Palette.Blue * 0.6f, 0.01f);
+            // Guardian-style boundary: shown briefly after placing, then only when you come near the edge.
+            border = Build.Line("PlayBorder", Root, Palette.Blue * 0.6f, 0.008f);
             border.useWorldSpace = false;
             border.loop = true;
             border.positionCount = 4;
             float s = halfSize;
             border.SetPositions(new[] { new Vector3(-s, 0.01f, -s), new Vector3(-s, 0.01f, s), new Vector3(s, 0.01f, s), new Vector3(s, 0.01f, -s) });
+            placedAt = Time.time;
 
             Sfx.Play(Sound.Chime, head.position, 0.6f);
             OnPlaced?.Invoke();
@@ -174,10 +190,17 @@ namespace Resonance
             if (outNow != outOfBounds)
             {
                 outOfBounds = outNow;
-                border.startColor = border.endColor = outNow ? Palette.Red : Palette.Blue * 0.6f;
-                border.widthMultiplier = outNow ? 0.03f : 0.01f;
                 Hud.Warning(outNow ? "STEP BACK INTO THE PLAY AREA" : null);
             }
+            if (border == null) return;
+            float edge = halfSize - Mathf.Max(Mathf.Abs(h.x), Mathf.Abs(h.z));          // metres to the nearest edge
+            float near = Mathf.Clamp01(1f - (edge - 0.05f) / 0.35f);
+            float intro = Mathf.Clamp01(1f - (Time.time - placedAt - 2.5f) / 1.5f) * 0.7f;
+            float a = outNow ? 1f : Mathf.Max(near * 0.85f, intro);
+            border.enabled = a > 0.01f;
+            Color c = outNow ? Palette.Red : Palette.Blue * 0.7f;
+            border.startColor = border.endColor = new Color(c.r, c.g, c.b, a);
+            border.widthMultiplier = outNow ? 0.04f : 0.0128f;
         }
     }
 }

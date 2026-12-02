@@ -19,6 +19,52 @@ namespace Resonance
         protected abstract AudioReverbPreset ReverbPreset { get; }
         protected abstract void BuildEnv();
 
+        // ---------------------------------------------------------------- mood lighting
+        /// <summary>Gradient ambient for this place (scaled per look by Look.SetAmbient).</summary>
+        protected virtual Color AmbSky => new Color(0.20f, 0.23f, 0.30f);
+        protected virtual Color AmbEquator => new Color(0.13f, 0.14f, 0.17f);
+        protected virtual Color AmbGround => new Color(0.06f, 0.06f, 0.065f);
+        /// <summary>Exponential fog density: how quickly distance dissolves into the real room.</summary>
+        protected virtual float FogDensity => 0.03f;
+        Light keyLight;
+
+        /// <summary>The level's directional key light (one per level; replaces the room light while active).</summary>
+        protected Light KeyLight(Color c, float intensity, Vector3 euler)
+        {
+            var l = new GameObject("KeyLight").AddComponent<Light>();
+            l.transform.SetParent(root, false);
+            l.transform.localRotation = Quaternion.Euler(euler);
+            l.type = LightType.Directional;
+            l.color = c;
+            l.intensity = intensity;
+            l.shadows = LightShadows.None;
+            keyLight = l;
+            return l;
+        }
+
+        protected Light PointLight(string name, Vector3 localPos, Color c, float range, float intensity)
+        {
+            var l = new GameObject(name).AddComponent<Light>();
+            l.transform.SetParent(root, false);
+            l.transform.localPosition = localPos;
+            l.type = LightType.Point;
+            l.color = c;
+            l.range = range;
+            l.intensity = intensity;
+            l.shadows = LightShadows.None;
+            return l;
+        }
+
+        /// <summary>Light shaft from a fixture plus a few dust motes drifting in it.</summary>
+        protected GameObject Shaft(Vector3 localPos, Vector3 dir, float length, float radius, Color c, float intensity,
+            float topRatio = 0.2f, bool motes = true)
+        {
+            var s = Build.Shaft("Shaft", root, localPos, dir, length, radius, c, intensity, topRatio);
+            if (motes)
+                Build.Motes("ShaftMotes", root, localPos + dir.normalized * length * 0.45f, Vector3.one * radius, c * 0.6f, 5f);
+            return s;
+        }
+
         public static T Create<T>(string name) where T : Env
         {
             var go = new GameObject(name);
@@ -38,6 +84,9 @@ namespace Resonance
         {
             Current = this;
             Feel.ShakeRoot = root;
+            Look.SetAmbient(AmbSky, AmbEquator, AmbGround);
+            Look.SetFog(FogDensity);
+            Look.RoomKey(keyLight == null);
             Sfx.Ambience(AmbienceClip);
             if (reverb == null)
             {
@@ -69,7 +118,17 @@ namespace Resonance
             return v * 0.3f + Vector3.forward * 6f + Vector3.down * 2f;
         }
 
+        /// <summary>True while this environment's pieces are being animated by a fold in or out.</summary>
+        public bool Folding { get; private set; }
+
         public IEnumerator FoldIn(float duration = 3f)
+        {
+            Folding = true;
+            try { yield return FoldInRun(duration); }
+            finally { Folding = false; }
+        }
+
+        IEnumerator FoldInRun(float duration)
         {
             Capture();
             foreach (var p in pieces) { p.t.localPosition = FoldedPos(p); p.t.localScale = Vector3.zero; }
@@ -93,6 +152,13 @@ namespace Resonance
         }
 
         public IEnumerator FoldOut(float duration = 2.5f)
+        {
+            Folding = true;
+            try { yield return FoldOutRun(duration); }
+            finally { Folding = false; }
+        }
+
+        IEnumerator FoldOutRun(float duration)
         {
             Capture();
             float t = 0;
@@ -120,9 +186,15 @@ namespace Resonance
     {
         public float amp = 0.08f, speed = 0.6f, spin = 10f;
         Vector3 home; float phase; Vector3 axis;
-        void Start() { home = transform.localPosition; phase = Random.value * 10f; axis = Random.onUnitSphere; }
+        bool homeSet;
+        Env env;
+        void Start() { phase = Random.value * 10f; axis = Random.onUnitSphere; env = GetComponentInParent<Env>(); }
         void Update()
         {
+            // Rest position is taken once its environment has finished folding into place (not mid-animation).
+            // (and it holds still during any fold so the fold animation owns it)
+            if (env != null && env.Folding) return;
+            if (!homeSet) { home = transform.localPosition; homeSet = true; }
             transform.localPosition = home + new Vector3(Mathf.Sin(Time.time * speed * 0.7f + phase) * 0.4f,
                 Mathf.Sin(Time.time * speed + phase), Mathf.Cos(Time.time * speed * 0.8f + phase) * 0.4f) * amp;
             transform.Rotate(axis, spin * Time.deltaTime, Space.Self);
@@ -134,6 +206,8 @@ namespace Resonance
     {
         public Material on, off;
         public Light lightRef;
+        /// <summary>Optional light shaft and lens flare that blink with the tube.</summary>
+        public Renderer shaft, flare;
         public float baseIntensity = 1f, rate = 0.08f;
         MeshRenderer r; float next; bool lit = true;
         void Start() { r = GetComponent<MeshRenderer>(); }
@@ -144,6 +218,8 @@ namespace Resonance
             next = Time.time + (lit ? Random.Range(0.3f, 3f) : Random.Range(0.03f, 0.15f));
             if (r) r.sharedMaterial = lit ? on : off;
             if (lightRef) lightRef.intensity = lit ? baseIntensity : 0.05f;
+            if (shaft) shaft.enabled = lit;
+            if (flare) flare.enabled = lit;
         }
     }
 

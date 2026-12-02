@@ -61,6 +61,7 @@ namespace Resonance.EditorTools
             var so = new SerializedObject(gs);
             var arr = so.FindProperty("m_AlwaysIncludedShaders");
             var names = new System.Collections.Generic.List<string>(Mats.ShaderNamesBuiltin);
+            names.AddRange(Mats.ShaderNamesCustom);
             if (GraphicsSettings.currentRenderPipeline != null) names.AddRange(Mats.ShaderNamesURP);
             // (GUI/Text Shader is internal editor data — Android builds reject it; the built-in font brings its own material)
             int added = 0;

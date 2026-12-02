@@ -90,6 +90,7 @@ namespace Resonance
 
         public static void Sparks(Vector3 pos, Vector3 dir, Color c, int count, float speed)
         {
+            if (dir.sqrMagnitude < 1e-6f) dir = Vector3.up;
             var ps = Build.Particles("Sparks", null, c * 1.6f, 0.012f, speed, 0.45f, 0, 0.03f, false);
             ps.transform.position = pos;
             ps.transform.rotation = Quaternion.LookRotation(dir);
@@ -116,7 +117,7 @@ namespace Resonance
             Object.Destroy(ps.gameObject, 0.6f);
         }
 
-        static void Dust(Vector3 pos, float scale)
+        public static void Dust(Vector3 pos, float scale)
         {
             var ps = Build.Particles("Dust", null, new Color(0.55f, 0.6f, 0.7f, 0.35f), 0.25f * scale, 0.6f * scale, 1.4f, 0, 0.1f, false);
             ps.transform.position = pos;
@@ -129,7 +130,7 @@ namespace Resonance
 
         public static void Debris(Vector3 pos, Vector3 normal, int count, float power)
         {
-            var mat = Mats.Lit(Palette.Stone, Palette.Blue * 0.04f);
+            var mat = Mats.Stone(Palette.Stone, Palette.Blue * 0.03f);
             for (int i = 0; i < count; i++)
             {
                 var go = Build.Shape("Chip", Meshes.Rock(Random.Range(0, 30)), mat, null, pos + Random.insideUnitSphere * 0.05f,

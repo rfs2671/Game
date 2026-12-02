@@ -73,3 +73,6 @@ conansync/src
 com.xreal.xr.tar.gz
 *.keystore
 *.jks
+
+# Screenshot tours (Tests/PlayMode/CaptureScreenshots, FeatureShots)
+Screenshots/

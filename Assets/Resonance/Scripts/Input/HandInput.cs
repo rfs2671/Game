@@ -20,13 +20,20 @@ namespace Resonance
         public static float FingerCurled = 0.052f;     // fingertip-to-palm distance counted as curled (fist)
         public static float GrabAirWindow = 0.4f;      // open palm -> fist within this time = Gravity Pull
         public static float CompressStart = 0.32f, CompressEnd = 0.16f, CompressWindow = 0.7f;
-        public static float ThrustSpeed = 1.1f;        // palm speed along palm normal for Force Push (m/s)
+        public static float ThrustSpeed = 0.95f;       // palm speed along palm normal for Force Push (m/s)
         public static float ThrustCooldown = 0.45f;
-        public static float ShieldMaxSpeed = 0.45f;    // palm must be roughly still to hold a shield
-        public static float ShieldFacing = 0.55f;      // dot(palm normal, head forward)
-        public static float ShieldHoldTime = 0.25f;
+        public static float ShieldMaxSpeed = 0.5f;     // palm must be roughly still to raise a shield
+        public static float ShieldFacing = 0.5f;       // dot(palm normal, head forward) to raise
+        public static float ShieldHoldTime = 0.4f;     // a deliberate hold, so opening the palm to push doesn't raise it
+        // Keeping a raised shield is far looser than raising it: tracking wobble must not drop it.
+        public static float ShieldKeepFacing = 0.1f, ShieldKeepSpeed = 1.6f, ShieldKeepOpen = 0.3f;
+        // Palm openness is smoothed with hysteresis so a flickering finger doesn't toggle poses.
+        public static float OpenOn = 0.62f, OpenOff = 0.38f;
         public static float ThrowSpeed = 0.55f;        // forward hand speed at release that counts as a throw
         public static float ShoulderDrop = 0.18f, ShoulderWidth = 0.17f;
+        // Aim smoothing (one-euro style): heavy smoothing when the hand is still, almost none when it sweeps.
+        public static float AimMinCutoff = 1.4f;       // Hz at rest
+        public static float AimBeta = 0.9f;            // extra Hz per rad/s of aim speed
         public static bool InvertPalmNormal = false;   // flip if push/shield fire backwards on your runtime
     }
 
@@ -39,13 +46,16 @@ namespace Resonance
         public float pinchDistance = 1f;
         public bool pinching, pinchDown, pinchUp;
         public bool openPalm, shieldPose, thrust;
+        /// <summary>Smoothed 0..1: how many fingers are extended. shieldHold: loose "still holding a shield" pose.</summary>
+        public float openness;
+        public bool shieldHold;
         public bool fist, fistDown, fistUp, grabAir;
         public Quaternion palmRot = Quaternion.identity;
         public float lastOpenTime = -10f;
         public float shieldHeld, lastThrustTime = -10f, lastTrackedTime = -10f;
         public bool simPlace;               // simulator: release without throwing
         internal Vector3 prevPalm;
-        internal bool hadPrev;
+        internal bool hadPrev, aimFiltered;
 
         public bool IsThrowRelease => simulated ? !simPlace : Vector3.Dot(velocity, aimDir) > Tuning.ThrowSpeed;
         public float ForwardSpeed => Mathf.Max(0, Vector3.Dot(velocity, aimDir));
@@ -158,9 +168,11 @@ namespace Resonance
             if (!s.tracked)
             {
                 if (s.pinching) { s.pinching = false; s.pinchUp = true; }
-                s.openPalm = s.shieldPose = false;
+                s.openPalm = s.shieldPose = s.shieldHold = false;
+                s.openness = 0;
                 s.shieldHeld = 0;
                 s.hadPrev = false;
+                s.aimFiltered = false;
                 return;
             }
             if (!wasTracked) s.hadPrev = false;
@@ -191,7 +203,10 @@ namespace Resonance
 
             s.pinchDistance = Vector3.Distance(s.thumbTip, s.indexTip);
             s.pinchPoint = (s.thumbTip + s.indexTip) * 0.5f;
-            s.openPalm = extended >= 3 && s.pinchDistance > Tuning.PinchOff;
+            float rawOpen = s.pinchDistance > Tuning.PinchOff ? extended / 4f : Mathf.Min(extended / 4f, 0.3f);
+            s.openness = Mathf.Lerp(s.openness, rawOpen, 1f - Mathf.Exp(-Time.deltaTime * 14f));
+            if (!s.openPalm && s.openness > Tuning.OpenOn) s.openPalm = true;
+            else if (s.openPalm && s.openness < Tuning.OpenOff) s.openPalm = false;
             bool fistNow = curled >= 3;
             if (fistNow && !s.fist) { s.fistDown = true; if (Time.time - s.lastOpenTime < Tuning.GrabAirWindow) s.grabAir = true; }
             if (!fistNow && s.fist) s.fistUp = true;
@@ -231,16 +246,30 @@ namespace Resonance
                                + right * (s.side == Hand.Right ? Tuning.ShoulderWidth : -Tuning.ShoulderWidth);
             s.aimOrigin = s.pinchPoint;
             Vector3 d = s.pinchPoint - shoulder;
-            if (d.sqrMagnitude > 1e-4f) s.aimDir = d.normalized;
+            if (d.sqrMagnitude > 1e-4f)
+            {
+                Vector3 raw = d.normalized;
+                if (!s.aimFiltered) { s.aimDir = raw; s.aimFiltered = true; }
+                else
+                {
+                    float step = Mathf.Max(dt, 1e-4f);
+                    float speed = Vector3.Angle(s.aimDir, raw) * Mathf.Deg2Rad / step;     // rad/s
+                    float cutoff = Tuning.AimMinCutoff + Tuning.AimBeta * speed;
+                    float alpha = 1f / (1f + 1f / (2f * Mathf.PI * cutoff * step));
+                    s.aimDir = Vector3.Slerp(s.aimDir, raw, alpha).normalized;
+                }
+            }
 
             Vector3 fwd = head.forward;
             float facing = Vector3.Dot(s.palmNormal, fwd);
             bool inFront = Vector3.Dot(s.palm - head.position, fwd) > 0.12f;
 
-            // Thrust: open palm driven quickly along its own normal, roughly away from the face.
+            // Thrust: a mostly open palm driven quickly along its own normal, roughly away from the face.
             float alongNormal = Vector3.Dot(s.velocity, s.palmNormal);
-            if (s.openPalm && inFront && facing > 0.2f && alongNormal > Tuning.ThrustSpeed
-                && Vector3.Dot(s.velocity, fwd) > Tuning.ThrustSpeed * 0.7f
+            float forwardSpeed = Vector3.Dot(s.velocity, fwd);
+            if (s.openness > 0.5f && inFront && facing > 0.15f
+                && Mathf.Max(alongNormal, forwardSpeed) > Tuning.ThrustSpeed
+                && Mathf.Min(alongNormal, forwardSpeed) > Tuning.ThrustSpeed * 0.55f
                 && Time.time - s.lastThrustTime > Tuning.ThrustCooldown)
             {
                 s.thrust = true;
@@ -248,10 +277,13 @@ namespace Resonance
                 s.shieldHeld = 0;
             }
 
-            // Shield: open palm facing forward and held still.
+            // Shield: raising needs an open palm facing forward, held still for a moment...
             bool hold = s.openPalm && inFront && facing > Tuning.ShieldFacing && s.velocity.magnitude < Tuning.ShieldMaxSpeed;
-            s.shieldHeld = hold ? s.shieldHeld + dt : Mathf.Max(0, s.shieldHeld - dt * 3f);
+            s.shieldHeld = hold ? s.shieldHeld + dt : Mathf.Max(0, s.shieldHeld - dt * 1.5f);
             s.shieldPose = s.shieldHeld > Tuning.ShieldHoldTime;
+            // ...keeping it only needs the hand roughly open and roughly forward.
+            s.shieldHold = s.openness > Tuning.ShieldKeepOpen && inFront && facing > Tuning.ShieldKeepFacing
+                           && s.velocity.magnitude < Tuning.ShieldKeepSpeed;
         }
 
         void DetectCompress()
@@ -338,8 +370,11 @@ namespace Resonance
                 s.palmRot = Quaternion.LookRotation(ray.direction, head.up);
                 bool sh = (active && shield) || (i == 0 && both);
                 s.openPalm = sh || (active && push) || doublePush;
+                s.openness = s.openPalm ? 1f : 0f;
                 s.shieldHeld = sh ? s.shieldHeld + dt : 0;
                 s.shieldPose = s.shieldHeld > Tuning.ShieldHoldTime;
+                // Space while holding Shift fires the shield: keep it up through the thrust frame.
+                s.shieldHold = sh;
                 if (((active && push) || doublePush) && Time.time - s.lastThrustTime > Tuning.ThrustCooldown)
                 {
                     s.thrust = true;

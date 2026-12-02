@@ -12,8 +12,9 @@ namespace Resonance
 
     /// <summary>
     /// Sound playback using the designed WAV library in Resources/Audio (layered impacts, granular debris,
-    /// sub-bass pushes, reverberant tails). Pooled 3D sources, random pitch/variant per hit, looping beds,
-    /// and an ambience crossfader. Falls back to silence-safe behaviour if a clip is missing.
+    /// sub-bass pushes, reverberant tails). Pooled 3D sources, random pitch/variant per hit and looping sources.
+    /// Ambience beds, the layered score and distant one-shots are run by <see cref="AudioDirector"/>.
+    /// Falls back to silence-safe behaviour if a clip is missing.
     /// </summary>
     public static class Sfx
     {
@@ -36,9 +37,6 @@ namespace Resonance
         static readonly List<AudioSource> pool = new List<AudioSource>();
         static readonly Dictionary<Sound, float> lastPlay = new Dictionary<Sound, float>();
         static Transform poolRoot;
-        static AudioSource ambA, ambB;
-        static bool ambUseA = true;
-        static float ambFade = 1f;
 
         public static AudioClip Clip(string name)
         {
@@ -106,44 +104,14 @@ namespace Resonance
             return a;
         }
 
-        /// <summary>Crossfade to a new 2D ambience bed ("amb_quarry", "amb_tunnel", "amb_station", "amb_chamber").</summary>
-        public static void Ambience(string clipName, float vol = 0.45f)
-        {
-            if (ambA == null)
-            {
-                var go = new GameObject("Ambience");
-                Object.DontDestroyOnLoad(go);
-                ambA = go.AddComponent<AudioSource>(); ambB = go.AddComponent<AudioSource>();
-                foreach (var a in new[] { ambA, ambB }) { a.loop = true; a.spatialBlend = 0f; a.volume = 0f; }
-                go.AddComponent<AmbienceFader>();
-            }
-            var next = ambUseA ? ambB : ambA;
-            next.clip = Clip(clipName);
-            next.volume = 0f;
-            next.Play();
-            ambUseA = !ambUseA;
-            ambFade = 0f;
-            targetVol = vol;
-        }
+        /// <summary>
+        /// Crossfade to a new 2D ambience bed ("amb_quarry", "amb_tunnel", "amb_station", "amb_chamber"). The first call
+        /// also starts the layered score; the AudioDirector scales the bed by <see cref="AmbienceLevel"/>.
+        /// </summary>
+        public static void Ambience(string clipName, float vol = 0.45f) => AudioDirector.Bed(clipName, vol);
 
-        static float targetVol = 0.45f;
-        /// <summary>User ambience setting (0-1, 0.5 = designed level).</summary>
+        /// <summary>User ambience setting (0-1, 0.5 = designed level). Scales beds, score and distant sounds.</summary>
         public static float AmbienceLevel = 0.5f;
         public static System.Collections.Generic.IEnumerable<KeyValuePair<Sound, string[]>> Map => files;
-
-        class AmbienceFader : MonoBehaviour
-        {
-            void Update()
-            {
-                var cur = ambUseA ? ambA : ambB;
-                var old = ambUseA ? ambB : ambA;
-                float v = targetVol * AmbienceLevel * 2f;
-                if (ambFade >= 1f) { cur.volume = v; return; }
-                ambFade = Mathf.Min(1f, ambFade + Time.unscaledDeltaTime / 3f);
-                cur.volume = v * ambFade;
-                old.volume = v * (1f - ambFade);
-                if (ambFade >= 1f) old.Stop();
-            }
-        }
     }
 }

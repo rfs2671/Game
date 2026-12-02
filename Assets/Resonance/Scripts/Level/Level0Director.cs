@@ -46,18 +46,22 @@ namespace Resonance
 
         IEnumerator Walk()
         {
-            var ped = Build.Box("Pedestal", Mats.Lit(Palette.StoneLight, Palette.Blue * 0.1f), R,
+            Build.Box("Pedestal", Mats.Stone(Palette.StoneLight, Palette.Blue * 0.03f, Surface.Cliff, 0.18f, Palette.Blue * 0.15f, 0f, Palette.Blue * 1.2f), R,
                 new Vector3(0, (Chest - 0.08f) * 0.5f, 0.75f), new Vector3(0.32f, Chest - 0.08f, 0.32f), true);
-            Build.Box("Band", Mats.Glow(Palette.Blue), ped.transform, new Vector3(0, 0.45f, -0.51f), new Vector3(1.02f, 0.02f, 0.02f));
             var mineral = new GameObject("Mineral");
             mineral.transform.SetParent(R, false);
             mineral.transform.localPosition = new Vector3(0, Chest + 0.03f, 0.75f);
-            for (int i = 0; i < 4; i++)
-                Build.Box("Spike", Mats.Lit(Palette.White, Palette.Blue * 1.8f, 0.9f), mineral.transform, Vector3.zero,
-                    new Vector3(0.035f, 0.14f - i * 0.02f, 0.035f), false, Quaternion.Euler(i * 20 - 30, i * 70, i * 15 - 20));
+            Crystal.Cluster(mineral.transform, Vector3.zero, 0.17f, Palette.Blue, 5);
             var glow = Build.Particles("MineralGlow", mineral.transform, Palette.Blue, 0.05f, 0.05f, 1f, 20f, 0.05f, true);
             glow.Play();
-            mineral.AddComponent<Touchable>();
+            var touch = mineral.AddComponent<Touchable>();
+            touch.glow = glow;
+            touch.glowLight = mineral.AddComponent<Light>();
+            touch.glowLight.type = LightType.Point;
+            touch.glowLight.color = Palette.Blue;
+            touch.glowLight.range = 1.2f;
+            touch.glowLight.intensity = 0.6f;
+            touch.glowLight.shadows = LightShadows.None;
 
             Hud.Objective("WALK", "Step forward to the pedestal.", null);
             yield return Until(() => Arena.HeadLocal.z > 0.3f && Mathf.Abs(Arena.HeadLocal.x) < 0.7f);
@@ -66,7 +70,8 @@ namespace Resonance
         IEnumerator Touch()
         {
             var t = Find.One<Touchable>();
-            bool touched = t == null;
+            // The mineral can be touched while still walking up to it: count a touch that already happened.
+            bool touched = t == null || t.Touched;
             if (t != null) t.OnTouched += () => touched = true;
             Hud.Objective("TOUCH", "Reach out and touch the glowing mineral.", null);
             yield return Until(() => touched);
@@ -82,7 +87,7 @@ namespace Resonance
             Vector3[] spots = { new Vector3(-0.7f, 0, 2.2f), new Vector3(0, 0, 2.6f), new Vector3(0.7f, 0, 2.2f) };
             foreach (var s in spots)
             {
-                Build.Box("Slab", Mats.Lit(Palette.Stone, Palette.Blue * 0.05f), R, s + new Vector3(0, 0.4f, 0), new Vector3(0.5f, 0.8f, 0.5f), true);
+                Build.Box("Slab", Mats.Stone(Palette.Stone, Palette.Blue * 0.02f, Surface.Concrete), R, s + new Vector3(0, 0.4f, 0), new Vector3(0.5f, 0.8f, 0.5f), true);
                 Throwable.Create(R.TransformPoint(s + new Vector3(0, 0.95f, 0)), 0.22f);
             }
             Hud.Objective("TELEKINESIS", "Aim at a stone and pinch your thumb and index finger to lift it.", null);
@@ -175,12 +180,12 @@ namespace Resonance
         {
             while (launcher != null && launcher.Alive && !skip)
             {
-                Hud.Objective("ROCK SHIELD", "Catch a shot, then thrust your palm through the shield to return the shards.",
+                Hud.Objective("ROCK SHIELD", "Every blocked shot charges the shield. Thrust your palm to blast it at the machine.",
                     new[] { Hud.Check(false, "Destroy the machine") });
                 yield return null;
             }
             if (launcher != null && launcher.Alive) Destroy(launcher.gameObject);
-            Hud.Say("Shields are made to be thrown.", 3f);
+            Hud.Say("Hold the shield to defend. Blast it to break their footing. Throw stone to wound.", 4f);
             yield return new WaitForSeconds(1.5f);
         }
 
@@ -190,7 +195,7 @@ namespace Resonance
             Vector3[] spots = { new Vector3(-1.7f, 0, 3.2f), new Vector3(1.7f, 0, 3.2f) };
             foreach (var s in spots)
             {
-                Build.Box("Plinth", Mats.Lit(Palette.Stone, Palette.Yellow * 0.1f), R, s + new Vector3(0, 0.25f, 0), new Vector3(0.6f, 0.5f, 0.6f), true);
+                Build.Box("Plinth", Mats.Stone(Palette.Stone, Palette.Yellow * 0.05f, Surface.Concrete, 0.18f, Palette.Yellow * 0.15f), R, s + new Vector3(0, 0.25f, 0), new Vector3(0.6f, 0.5f, 0.6f), true);
                 Throwable.Create(R.TransformPoint(s + new Vector3(0, 0.75f, 0)), 0.3f, true).damage = 0;
             }
             Hud.Say("A sealed door. It wants something back.", 3f);
@@ -212,18 +217,20 @@ namespace Resonance
         {
             Hud.Section("TRAINING 02");
             if (rockSupply == null) StartRockSupply(4);
+            // The three training forms each push a little harder than the one before.
+            Creature.Difficulty = kind == CreatureKind.Walker ? 0.7f : kind == CreatureKind.Charger ? 0.75f : 0.8f;
             Hud.Say("The cracks are waking up.", 2.5f);
             yield return Fight(kind, new Vector3(UnityEngine.Random.Range(-1f, 1f), 0, 7f), title, hint, core);
         }
 
         IEnumerator WalkerFight() => FightL0(CreatureKind.Walker, "EMERGENT FORM",
-            "Throw stones at the creature's glowing core. Push it back if it gets close.", Palette.Yellow);
+            "Throw stones at its glowing core to wound it. Push it back when it rears up to strike, or keep the stone cover between you.", Palette.Yellow);
 
         IEnumerator ChargerFight() => FightL0(CreatureKind.Charger, "ARMOURED FORM",
-            "Stones glance off its armour. Push it back as it charges, then hit the exposed core.", Palette.Yellow);
+            "Stones glance off its armour. Push it as it charges, or let it ram the cover, then throw at the exposed core.", Palette.Yellow);
 
         IEnumerator ThrowerFight() => FightL0(CreatureKind.Thrower, "DISTANT FORM",
-            "Raise your shield to catch its rocks, then thrust to return fire.", Palette.Yellow);
+            "Duck behind cover or raise your shield to catch its rocks, blast the shield back at it, then finish it with thrown stone.", Palette.Yellow);
 
         IEnumerator Collapse()
         {

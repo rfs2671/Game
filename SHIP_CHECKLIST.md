@@ -4,7 +4,7 @@
 | Area | Status |
 |---|---|
 | Code compiles (4 levels, menus, save, tests) | ✅ Checked against the Unity / XREAL / URP / Input System APIs, outside Unity |
-| Every sound mapped to a WAV, no missing clips, none unused | ✅ Checked (28 sounds + 5 loops, 35 files) |
+| Every sound mapped to a WAV, no missing clips, none unused | ⬜ Covered by the EditMode tests (SFX, beds, music layers, stingers, distant one-shots); not re-run since the audio upgrade |
 | Runs inside Unity | ⬜ **Not yet run** — needs your computer |
 | Runs on Air 2 Ultra + Beam Pro | ⬜ **Not yet run** |
 | Gesture tuning on real hands | ⬜ Not done |

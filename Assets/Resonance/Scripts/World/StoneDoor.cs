@@ -16,6 +16,7 @@ namespace Resonance
         bool[] full;
         LineRenderer[] rings;
         GameObject glyphs;
+        Material readyMat;
         float rise, sink, shake;
         Vector3 slabHome;
 
@@ -25,21 +26,19 @@ namespace Resonance
             go.transform.SetPositionAndRotation(pos + Vector3.down * 3.2f, rot);
             var d = go.AddComponent<StoneDoor>();
             d.riseTarget = pos;
-            var stone = Mats.Lit(Palette.Stone, Palette.Blue * 0.05f);
+            var stone = Mats.Stone(Palette.Stone, Palette.Blue * 0.02f, Surface.Cliff);
             Build.Box("PillarL", stone, go.transform, new Vector3(-1.45f, 1.6f, 0), new Vector3(0.6f, 3.2f, 0.7f), true);
             Build.Box("PillarR", stone, go.transform, new Vector3(1.45f, 1.6f, 0), new Vector3(0.6f, 3.2f, 0.7f), true);
             Build.Box("Lintel", stone, go.transform, new Vector3(0, 3.35f, 0), new Vector3(3.5f, 0.5f, 0.8f), true);
-            d.slab = Build.Box("Slab", Mats.Lit(Palette.StoneLight, Palette.Blue * 0.08f), go.transform, new Vector3(0, 1.55f, 0),
+            d.slab = Build.Box("Slab", Mats.Stone(Palette.StoneLight, Palette.Blue * 0.04f, Surface.Concrete, 0.18f, Palette.Blue * 0.12f), go.transform, new Vector3(0, 1.55f, 0),
                 new Vector3(2.3f, 3.1f, 0.35f), true).transform;
             d.slabHome = d.slab.localPosition;
 
+            // When both keys are set, the slab's own cracks ignite (instead of glyph bars appearing on it).
             d.glyphs = new GameObject("Glyphs");
             d.glyphs.transform.SetParent(d.slab, false);
-            var gm = Mats.Glow(Palette.Yellow);
-            Build.Box("G1", gm, d.glyphs.transform, new Vector3(0, 0.1f, -0.52f), new Vector3(0.04f, 0.5f, 0.02f));
-            Build.Box("G2", gm, d.glyphs.transform, new Vector3(-0.12f, -0.06f, -0.52f), new Vector3(0.04f, 0.3f, 0.02f), false, Quaternion.Euler(0, 0, 50));
-            Build.Box("G3", gm, d.glyphs.transform, new Vector3(0.12f, -0.06f, -0.52f), new Vector3(0.04f, 0.3f, 0.02f), false, Quaternion.Euler(0, 0, -50));
             d.glyphs.SetActive(false);
+            d.readyMat = Mats.Stone(Palette.StoneLight, Palette.Yellow * 0.06f, Surface.Cliff, 0.18f, Palette.Yellow * 0.4f, 0.6f, Palette.Yellow * 2.4f);
 
             d.sockets = new Transform[2];
             d.full = new bool[2];
@@ -50,7 +49,15 @@ namespace Resonance
                 s.SetParent(go.transform, false);
                 s.localPosition = new Vector3(i == 0 ? -1.45f : 1.45f, 1.25f, -0.5f);
                 d.sockets[i] = s;
-                Build.Box("Recess", Mats.Glow(Palette.BlueDeep), s, new Vector3(0, 0, 0.13f), new Vector3(0.42f, 0.32f, 0.02f));
+                // A niche carved into the pillar: stone lips around a recess whose back plate glows through its cracks.
+                var lip = Mats.Stone(Palette.StoneLight * 0.9f, Color.black, Surface.Cliff);
+                Build.Box("LipTop", lip, s, new Vector3(0, 0.2f, 0.06f), new Vector3(0.52f, 0.06f, 0.12f));
+                Build.Box("LipBottom", lip, s, new Vector3(0, -0.2f, 0.06f), new Vector3(0.52f, 0.06f, 0.12f));
+                Build.Box("LipL", lip, s, new Vector3(-0.26f, 0, 0.06f), new Vector3(0.06f, 0.46f, 0.12f));
+                Build.Box("LipR", lip, s, new Vector3(0.26f, 0, 0.06f), new Vector3(0.06f, 0.46f, 0.12f));
+                Build.Box("Recess", Mats.Stone(Palette.Stone, Palette.BlueDeep * 0.3f, Surface.Cliff, 0.18f, default, 0.6f, Palette.Blue * 1.6f),
+                    s, new Vector3(0, 0, 0.14f), new Vector3(0.44f, 0.34f, 0.04f));
+                Fixtures.Flare("SocketGlow", s, new Vector3(0, 0, 0.08f), Palette.Blue * 0.5f, 0.55f);
                 var lr = Build.Line("Ring", s, Palette.Blue, 0.01f);
                 lr.useWorldSpace = false;
                 lr.loop = true;
@@ -63,6 +70,25 @@ namespace Resonance
         }
 
         Vector3 riseTarget;
+
+        /// <summary>Tweens a just-locked object from where it was into its seat with a little overshoot.</summary>
+        class SeatInto : MonoBehaviour
+        {
+            Vector3 a, b; Quaternion ra, rb; float t, dur;
+            public void Begin(Vector3 from, Quaternion fromRot, Vector3 to, Quaternion toRot, float seconds)
+            {
+                a = from; ra = fromRot; b = to; rb = toRot; dur = Mathf.Max(0.05f, seconds);
+                transform.SetPositionAndRotation(a, ra);
+            }
+            void Update()
+            {
+                t += Time.unscaledDeltaTime / dur;
+                float k = Mathf.Clamp01(t);
+                float e = 1f + 2.2f * Mathf.Pow(k - 1f, 3) + 1.2f * Mathf.Pow(k - 1f, 2);   // ease-out with overshoot
+                transform.SetPositionAndRotation(Vector3.LerpUnclamped(a, b, e), Quaternion.SlerpUnclamped(ra, rb, e));
+                if (k >= 1f) { transform.SetPositionAndRotation(b, rb); Destroy(this); }
+            }
+        }
 
         void Update()
         {
@@ -96,14 +122,28 @@ namespace Resonance
                     if (d < 0.6f) near = true;
                     if (d < 0.42f)
                     {
+                        // Magnetic seat: the key is drawn the last few centimetres in and lands with a heavy clunk.
+                        Vector3 from = t.transform.position;
+                        Quaternion fromRot = t.transform.rotation;
                         t.Lock(sp, sockets[i].rotation);
+                        t.gameObject.AddComponent<SeatInto>().Begin(from, fromRot, sp, sockets[i].rotation, 0.22f);
                         full[i] = true;
                         Filled++;
                         rings[i].startColor = rings[i].endColor = Palette.Yellow;
                         Build.Burst(sp, Palette.Yellow, 50, 2f);
                         Sfx.Play(Sound.Insert, sp, 1f);
+                        Sfx.Play(Sound.Thump, sp, 0.7f, 0.7f);
+                        Feel.Flash(sp - transform.forward * 0.2f, Palette.Yellow, 3f, 2.5f, 0.3f);
+                        Feel.HitStop(0.04f);
+                        Feel.Shake(0.006f);
                         OnSocketFilled?.Invoke(Filled);
-                        if (Ready) { glyphs.SetActive(true); Sfx.Play(Sound.Thump, slab.position, 0.8f); }
+                        if (Ready)
+                        {
+                            glyphs.SetActive(true);
+                            var sr = slab.GetComponent<MeshRenderer>();
+                            if (sr != null && readyMat != null) sr.sharedMaterial = readyMat;
+                            Sfx.Play(Sound.Thump, slab.position, 0.8f);
+                        }
                         break;
                     }
                 }
